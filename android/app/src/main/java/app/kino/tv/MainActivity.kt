@@ -154,12 +154,14 @@ fun KinoApp() {
         scope.launch {
             loading = true
             error = ""
+            var filling = false
             try {
                 val lib = if (refresh) Net.post(c, "/api/refresh", JSONObject()) else Net.get(c, "/api/library")
                 if (my != loadSeq[0]) return@launch
                 val saved = Prefs.str(ctx, "lang", "")
                 L.ru = if (saved.isNotEmpty()) saved == "ru" else lib.optString("lang", "ru") != "en"
                 library = parseItems(lib.optJSONArray("items"), false)
+                filling = lib.optBoolean("filling")
                 ghosts = emptyList()
             } catch (e: HttpFail) {
                 if (e.code == 401) {
@@ -169,6 +171,10 @@ fun KinoApp() {
                 if (my == loadSeq[0]) error = tr("Нет связи с компьютером", "Can't reach the PC")
             }
             if (my == loadSeq[0]) loading = false
+            if (filling) {
+                delay(5000)
+                if (my == loadSeq[0]) load(false)
+            }
         }
     }
 

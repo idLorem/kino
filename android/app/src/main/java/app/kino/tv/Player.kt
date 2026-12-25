@@ -379,7 +379,7 @@ fun PlayerScreen(
         textList = emptyList()
         val m = Media(vlc, Uri.parse(conn.streamUrl(item.id, file.fid)))
         m.setHWDecoderEnabled(hw, false)
-        m.addOption(":network-caching=6000")
+        m.addOption(":network-caching=10000")
         if (aoutStereo) m.addOption(":audio-filter=compressor")
         if (startPos > 0) m.addOption(":start-time=" + (startPos / 1000.0))
         mp.setMedia(m)

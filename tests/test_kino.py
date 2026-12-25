@@ -155,6 +155,42 @@ class Server(unittest.TestCase):
         self.assertEqual(self.get("/api/stream/x/0", "bytes=200-")[0].status, 416)
         self.assertIsNone(self.get("/api/stream/x/0")[0].getheader("Access-Control-Allow-Origin"))
 
+    def test_refresh_does_not_wait_for_metadata(self):
+        api = self.srv.api
+        gate, done = threading.Event(), []
+        api._cache = {"items": {}}
+        api._wd = {}
+        api.scan = lambda: None
+        api._srv_ensure_scan = lambda: None
+        api._progress_all = lambda: {}
+        api._view = lambda it: {"id": "x", "files": [{"path": self.file}], "seasons": []}
+        api.fetch_meta = lambda i: (gate.wait(5), done.append(i))
+        try:
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
+            c.request("POST", "/api/refresh", body="{}", headers={"X-Kino-Token": "tok"})
+            d = json.loads(c.getresponse().read())
+            c.close()
+            self.assertTrue(d["filling"])
+            self.assertEqual(done, [])
+        finally:
+            gate.set()
+        for _ in range(100):
+            if not self.srv.filling.locked() and self.srv.lib is None:
+                break
+            time.sleep(0.02)
+        self.assertEqual(done, ["x"])
+        self.assertFalse(json.loads(self.get("/api/library")[1])["filling"])
+
+    def test_subs_same_with_and_without_cache(self):
+        os.mkdir(os.path.join(self.root, "Subs"))
+        for n in ("a.srt", "a.en.ass", "b.srt", os.path.join("Subs", "a.ru.srt")):
+            open(os.path.join(self.root, n), "w").close()
+        cache = {}
+        main._find_subs(os.path.join(self.root, "b.mp4"), cache)
+        got = main._find_subs(self.file, cache)
+        self.assertEqual(got, main._find_subs(self.file))
+        self.assertEqual([x[1] for x in got], ["en", "SRT", "ru"])
+
     def test_pair_attempts_are_limited(self):
         codes = [self.post("/api/pair", {"pin": "000000"}).status for _ in range(5)]
         self.assertEqual(codes, [403] * 5)

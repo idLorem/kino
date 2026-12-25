@@ -33,7 +33,7 @@ webview = None
 
 APP_NAME = "Kino"
 WINDOW_TITLE = "Kino"
-APP_VERSION = "1.5.2"
+APP_VERSION = "1.5.3"
 MATCH_V = 2
 UPDATE_REPO = "idLorem/kino"
 
@@ -7244,9 +7244,7 @@ SUB_EXT = {".srt", ".ass", ".ssa", ".vtt"}
 SUB_DIRS = {"subs", "sub", "subtitles", "subtitle", "субтитры"}
 
 
-def _find_subs(path):
-    d, name = os.path.split(path)
-    stem = os.path.splitext(name)[0].lower()
+def _dir_subs(d):
     out = []
     dirs = [d]
     try:
@@ -7262,13 +7260,24 @@ def _find_subs(path):
             continue
         for e in names:
             base, ext = os.path.splitext(e)
-            if ext.lower() in SUB_EXT and base.lower().startswith(stem):
-                label = base[len(stem):].strip(" ._-") or os.path.splitext(e)[1].lstrip(".").upper()
-                out.append((os.path.join(dd, e), label))
-    return out[:12]
+            if ext.lower() in SUB_EXT:
+                out.append((os.path.join(dd, e), base, ext))
+    return out
 
 
-def _tv_public(view):
+def _find_subs(path, cache=None):
+    d, name = os.path.split(path)
+    stem = os.path.splitext(name)[0].lower()
+    subs = cache.get(d) if cache is not None else None
+    if subs is None:
+        subs = _dir_subs(d)
+        if cache is not None:
+            cache[d] = subs
+    return [(p, base[len(stem):].strip(" ._-") or ext.lstrip(".").upper())
+            for p, base, ext in subs if base.lower().startswith(stem)][:12]
+
+
+def _tv_public(view, cache=None):
     v = dict(view)
     n = [0]
 
@@ -7277,7 +7286,7 @@ def _tv_public(view):
         g["fid"] = n[0]
         g["key"] = hashlib.md5(os.path.normcase(f["path"]).encode("utf-8")).hexdigest()[:12]
         n[0] += 1
-        subs = _find_subs(f["path"])
+        subs = _find_subs(f["path"], cache)
         if subs:
             g["subs"] = [{"sid": i, "name": nm} for i, (_, nm) in enumerate(subs)]
         return g
@@ -7830,18 +7839,27 @@ class TvServer:
         self.fails = {}
         self.lib = None
         self.rf = 0
+        self.filling = threading.Lock()
         self.stopped = False
         self.tv = TvRelay()
 
     def fill(self, budget=40):
-        end = time.time() + budget
         with self.api._lock:
             todo = [i for i in self.api._items if i not in self.api._cache["items"]]
-        for i in todo:
-            if time.time() > end:
-                break
-            self.api.fetch_meta(i)
-        self.lib = None
+        if not todo or not self.filling.acquire(blocking=False):
+            return
+
+        def work():
+            end = time.time() + budget
+            try:
+                for i in todo:
+                    if time.time() > end or self.stopped:
+                        break
+                    self.api.fetch_meta(i)
+            finally:
+                self.filling.release()
+                self.lib = None
+        threading.Thread(target=work, daemon=True).start()
 
     def start(self):
         api = self.api
@@ -7946,9 +7964,10 @@ class TvServer:
                             return self._json(200, api._pc().set_output(d))
                         if p == "/api/refresh":
                             if time.time() - srv.rf >= 3:
+                                srv.rf = time.time()
                                 api.scan()
                                 srv.fill()
-                                srv.rf = time.time()
+                                srv.lib = None
                             return self._json(200, self._library())
                     self._json(404, {"ok": False, "error": "not found"})
                 except (BrokenPipeError, ConnectionError, OSError):
@@ -7985,7 +8004,8 @@ class TvServer:
 
             def _library_build(self):
                 views = [api._view(it) for it in list(api._items.values())]
-                items = [_tv_public(w) for w in views]
+                dirs = {}
+                items = [_tv_public(w, dirs) for w in views]
                 prog = api._progress_all()
                 for v, w in zip(items, views):
                     best = None
@@ -7999,8 +8019,8 @@ class TvServer:
                                 best = {"fid": f["fid"], "pos": e["pos"], "dur": e.get("dur", 0), "ts": e["ts"]}
                     if best and not v.get("inWatched"):
                         v["resume"] = best
-                ghosts = [_tv_public(api._ghost_view(k, e)) for k, e in list(api._wd.items()) if k not in api._items]
-                return {"ok": True, "lang": api._cfg.get("lang"), "items": items, "ghosts": ghosts}
+                ghosts = [_tv_public(api._ghost_view(k, e), dirs) for k, e in list(api._wd.items()) if k not in api._items]
+                return {"ok": True, "lang": api._cfg.get("lang"), "items": items, "ghosts": ghosts, "filling": srv.filling.locked()}
 
             def _poster(self, item_id):
                 it = api._items.get(item_id)
